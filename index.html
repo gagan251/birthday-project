@@ -344,8 +344,8 @@ body{background:
   background:radial-gradient(circle at 18px 0,#8f1426 17px,transparent 18px) 0 0/36px 18px repeat-x;filter:drop-shadow(0 3px 2px rgba(0,0,0,.35))}
 .endcard{position:absolute;inset:0;z-index:22;display:grid;place-content:center;text-align:center;opacity:0;pointer-events:none;transition:opacity 1.2s 2.4s;color:#ffe9ec}
 #ending.closed .endcard{opacity:1;pointer-events:auto}
-.endcard h2{font:600 clamp(30px,6vw,52px)/1.15 var(--serif);margin-bottom:8px;text-shadow:0 3px 12px rgba(0,0,0,.4)}
-.endcard p{font:500 clamp(16px,3vw,20px)/1.5 var(--serif);margin-bottom:22px}
+.endcard h2{font:400 clamp(58px,13vw,112px)/1.05 var(--script),'Brush Script MT','Segoe Script',cursive;color:#ffeec9;margin-bottom:10px;letter-spacing:.01em;text-shadow:0 2px 0 rgba(120,70,10,.55),0 4px 18px rgba(0,0,0,.5),0 0 28px rgba(255,214,140,.45)}
+.endcard p{font:italic 600 clamp(17px,4.2vw,28px)/1.45 var(--serif);padding:0 22px;color:#ffe3e7;letter-spacing:.02em;margin-bottom:26px;text-shadow:0 2px 10px rgba(0,0,0,.45)}
 .endcard .btn{position:static!important;margin:0 auto;left:auto;right:auto;bottom:auto;transform:none}
 .blowhint{position:relative;z-index:3;font:600 15px var(--serif);color:#9a1a2a;margin:2px auto 0;transition:opacity .6s}
 .blowhint button{font:inherit;color:#fff;background:linear-gradient(#d92d44,#b01c30);border:0;border-radius:99px;padding:8px 18px;margin-left:8px;box-shadow:0 4px 10px rgba(150,20,40,.3);cursor:pointer}
@@ -1259,21 +1259,34 @@ const Ending=(function(){
   function setHint(){ hint.innerHTML='<span class="mic"></span>Blow into your mic to put out the candle <button type="button" id="blowBtn">or tap here</button>'; hint.style.opacity=1; $("#blowBtn").onclick=()=>blow(); }
   function stopMic(){ cancelAnimationFrame(raf); if(mic){ try{ mic.stream.getTracks().forEach(t=>t.stop()); }catch(e){} try{ mic.ctx.close(); }catch(e){} mic=null; } }
   function listen(){
-    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) return;
-    navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}).then(stream=>{
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){ micFail(); return; }
+    /* auto-gain ON so quiet phone mics still hear a soft puff; echo-cancel / noise-suppress OFF because they erase breath noise */
+    navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:true}}).then(stream=>{
       if(!running||blown){ stream.getTracks().forEach(t=>t.stop()); return; }
       const AC=window.AudioContext||window.webkitAudioContext, c=new AC(), src=c.createMediaStreamSource(stream), an=c.createAnalyser();
-      an.fftSize=1024; src.connect(an); mic={stream,ctx:c};
-      const buf=new Float32Array(an.fftSize); let loud=0, base=0, n=0;
+      try{ c.resume(); }catch(e){}                       /* phones start the context suspended: it then hears only silence */
+      an.fftSize=1024; an.smoothingTimeConstant=.2; src.connect(an); mic={stream,ctx:c};
+      const buf=new Float32Array(an.fftSize), freq=new Uint8Array(an.frequencyBinCount);
+      const binHz=c.sampleRate/an.fftSize, lowBins=Math.max(2,Math.floor(1200/binHz));
+      let base=0, baseLow=0, n=0, hits=0, since=performance.now();
       (function loop(){
-        if(!mic) return; an.getFloatTimeDomainData(buf);
+        if(!mic) return;
+        if(c.state==="suspended"){ try{ c.resume(); }catch(e){} }
+        an.getFloatTimeDomainData(buf); an.getByteFrequencyData(freq);
         let s=0; for(let i=0;i<buf.length;i++) s+=buf[i]*buf[i]; const rms=Math.sqrt(s/buf.length);
-        if(n<20){ base=Math.max(base,rms); n++; }      // learn the room noise first
-        else{ if(rms>Math.max(.12,base*3.2)) loud++; else loud=Math.max(0,loud-1); if(loud>=5){ blow(); return; } }
+        let lo=0; for(let i=1;i<=lowBins;i++) lo+=freq[i]; lo/=lowBins;            // breath = loud rumbling low/mid band
+        if(n<15){ base=Math.max(base,rms); baseLow=Math.max(baseLow,lo); n++; }   // learn the room noise first (~0.25s)
+        else{
+          const loud = rms>Math.max(.04,base*2.4) || lo>Math.max(70,baseLow*1.9);
+          hits = loud ? hits+1 : Math.max(0,hits-1);
+          if(!loud){ base=base*.995+rms*.005; baseLow=baseLow*.995+lo*.005; }       // follow slow changes in room noise
+          if(hits>=4){ blow(); return; }                                         // ~70ms of steady breath is enough
+        }
         raf=requestAnimationFrame(loop);
       })();
-    }).catch(()=>{ /* no mic: the tap button still works */ });
+    }).catch(()=>{ micFail(); });
   }
+  function micFail(){ if(hint&&running&&!blown) hint.innerHTML='Mic is off \u2014 tap to blow out the candle <button type="button" id="blowBtn">tap here</button>', $("#blowBtn").onclick=()=>blow(); }
   function blow(){
     if(blown||!running) return; blown=true; stopMic();
     sec.classList.add("blown"); hint.style.opacity=0;
